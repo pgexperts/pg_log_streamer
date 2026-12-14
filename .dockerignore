@@ -1,0 +1,36 @@
+# Build context filter for docker/Dockerfile.
+#
+# The Dockerfile copies the whole workspace (Cargo needs every member's
+# manifest to resolve it), so trimming the context here is what keeps the
+# build from shipping a multi-gigabyte target/ directory to the daemon.
+#
+# Only add entries the *build* does not need. Anything excluded here is
+# invisible to `cargo build` inside the image.
+
+target/
+.git/
+.github/
+
+# Agent/editor scratch state — never needed in an image.
+.superpowers/
+.claude/
+.codebase-memory/
+.DS_Store
+**/.DS_Store
+
+# Docs and tests are not compiled into the receiver.
+docs/
+tests/
+README.md
+ARCHITECTURE.md
+REVIEW.md
+
+# The container definition itself: changing compose or the smoke test should
+# not invalidate the build cache.
+docker-compose.yml
+
+# Scratch directories created by tests/docker-smoke.sh, which live in the
+# project tree (Docker Desktop on macOS shares neither /tmp nor /var/folders).
+# Without this they enter the build context under a fresh random name on every
+# run, which busts the COPY layer and forces a full recompile each time.
+.docker-smoke.*

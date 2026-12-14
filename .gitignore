@@ -1,0 +1,12 @@
+target/
+# Maintainer-only design records (ADRs, specs, plans, reviews). Kept locally,
+# never published.
+docs/
+.superpowers/
+.claude/
+
+# Scratch directories from tests/docker-smoke.sh. They live in the project
+# tree rather than $TMPDIR because Docker Desktop on macOS does not share
+# /tmp or /var/folders with containers; the trap removes them on exit, so
+# these only linger after a hard kill.
+.docker-smoke.*

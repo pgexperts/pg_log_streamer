@@ -1,0 +1,5 @@
+# Shell scripts must keep LF endings regardless of the checkout platform.
+# A CRLF `docker/entrypoint.sh` makes the container die at startup with the
+# famously unhelpful "exec format error", and the Dockerfile's `chmod 0755`
+# does nothing to prevent it.
+*.sh text eol=lf

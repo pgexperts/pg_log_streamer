@@ -1,0 +1,32 @@
+# pg_log_streamer workspace root.
+# This workspace contains crates for streaming PostgreSQL logs over QUIC:
+# - pg_log_proto: shared protocol definitions and wire format (no PG dependency)
+# - pg_log_streamer: the pgrx extension (hook, shared-memory ring buffer, bgworker)
+# - pg_log_receiver: the standalone QUIC receiver binary
+
+[workspace]
+resolver = "2"
+members = [
+    "pg_log_proto",
+    "pg_log_receiver",
+    "pg_log_streamer",
+]
+
+# Fields shared by every member, inherited with `field.workspace = true`.
+# Keeping them here means a release bumps one version rather than three, and
+# license/repository metadata cannot drift between crates.
+#
+# `license-file` rather than an SPDX `license` expression on purpose: LICENSE
+# is a hybrid -- a PostgreSQL-License-style permission grant paired with an
+# MIT-style warranty disclaimer -- so it is verbatim neither, and asserting
+# `license = "PostgreSQL"` or `"MIT"` would misstate the actual terms.
+# crates.io accepts license-file and renders the file itself.
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license-file = "LICENSE"
+repository = "https://github.com/pgexperts/pg_log_streamer"
+# One README for all three crates: it documents the system as a whole, and the
+# crates are only useful together.
+readme = "README.md"
+keywords = ["postgresql", "logging", "quic", "pgrx"]

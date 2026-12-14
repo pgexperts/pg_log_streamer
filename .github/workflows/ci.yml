@@ -1,0 +1,193 @@
+# CI pipeline for pg_log_streamer
+#
+# Jobs:
+#   quick-checks  — fmt + clippy + unit tests for non-pgrx crates (fast, no PG)
+#   test-extension — pgrx tests across PG versions, plus clippy for the
+#                    extension crate and the end-to-end integration test
+#                    (slow, cached). PG 14–18 gate the pipeline; the PG 19
+#                    beta leg is advisory only.
+#   docker-image  — builds the optional receiver container and smoke-tests it
+#
+# Clippy is split across two jobs because the extension crate needs pgrx
+# bindings and therefore an installed PostgreSQL, which quick-checks
+# deliberately does not have. Between them every workspace crate is linted, so
+# `cargo clippy --workspace --all-targets -- -D warnings` -- the invocation a
+# developer runs -- matches what CI enforces.
+#
+# The pgrx jobs are expensive (~10 min uncached) because cargo-pgrx and each
+# PostgreSQL version must be compiled from source. We cache both aggressively:
+#   - cargo-pgrx binary in ~/.cargo/bin
+#   - PG install trees in ~/.pgrx/
+#   - Rust target dir via Swatinem/rust-cache
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Exact cargo-pgrx release, identical to the `=` pin on pgrx in
+  # pg_log_streamer/Cargo.toml. cargo-pgrx refuses a pgrx crate older than
+  # itself, so a `~0.19` install would break every uncached run as soon as a
+  # newer 0.19.x cargo-pgrx shipped. Bump both together.
+  PGRX_VERSION: "0.19.3"
+
+jobs:
+  # ── Fast checks (no PostgreSQL needed) ─────────────────────────────────
+  quick-checks:
+    name: fmt / clippy / unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      # The extension crate is linted in test-extension, which has the pgrx
+      # bindings this job intentionally lacks.
+      - name: Clippy (non-pgrx crates)
+        run: cargo clippy -p pg_log_proto -p pg_log_receiver --all-targets -- -D warnings
+
+      - name: Test pg_log_proto
+        run: cargo test -p pg_log_proto
+
+      - name: Test pg_log_receiver
+        run: cargo test -p pg_log_receiver
+
+  # ── pgrx extension tests (one job per PG version) ─────────────────────
+  test-extension:
+    # The suffix is empty for the supported entries, so their check names --
+    # which branch protection may require -- are unchanged.
+    name: pgrx test (PG ${{ matrix.pg_version }}${{ matrix.experimental && ', beta, non-blocking' || '' }})
+    runs-on: ubuntu-latest
+    # The experimental leg reports its result but cannot turn the workflow
+    # red. For the supported entries `matrix.experimental` is unset, so this
+    # evaluates to false and they gate as before.
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: [pg14, pg15, pg16, pg17, pg18]
+        include:
+          # PostgreSQL 19 is still in beta: tested for early warning of API
+          # drift, but not supported, so a failure here must not block a
+          # merge. It runs tests only -- the clippy step below is pinned to
+          # pg18 and so skips this leg.
+          #
+          # cargo-pgrx hard-codes which beta `init --pg19 download` fetches
+          # (19beta4 for 0.19.3), so the ~/.pgrx cache key needs nothing
+          # beyond PGRX_VERSION: a new pinned beta only arrives with a new
+          # cargo-pgrx, which changes that key.
+          - pg_version: pg19
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Separate cache per PG version since pgrx-pg-sys bindings differ
+          key: ${{ matrix.pg_version }}
+
+      # Cache the cargo-pgrx binary to avoid recompiling it every run
+      - name: Cache cargo-pgrx
+        id: cache-pgrx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-pgrx
+          key: cargo-pgrx-${{ env.PGRX_VERSION }}-${{ runner.os }}
+
+      - name: Install cargo-pgrx
+        if: steps.cache-pgrx.outputs.cache-hit != 'true'
+        run: cargo install cargo-pgrx --version "=${{ env.PGRX_VERSION }}" --locked
+
+      # Cache the pgrx PG installation to avoid downloading + compiling PG
+      - name: Cache pgrx PG install
+        id: cache-pg
+        uses: actions/cache@v4
+        with:
+          path: ~/.pgrx
+          key: pgrx-${{ env.PGRX_VERSION }}-${{ matrix.pg_version }}-${{ runner.os }}
+
+      - name: Install PG build dependencies
+        if: steps.cache-pg.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y libreadline-dev
+
+      # `pgrx init` first fetches postgresql.org/versions.rss and then the PG
+      # tarball; both have dropped TLS connections mid-run on shared runners
+      # (2026-11-09, PG19 and PG14), failing the job before any test runs.
+      # Retry with backoff. Only reached on a cache miss, so ~/.pgrx held
+      # nothing worth keeping: wipe it between attempts so a half-downloaded
+      # or half-built tree is neither reused nor saved to the cache.
+      - name: Initialize pgrx (${{ matrix.pg_version }})
+        if: steps.cache-pg.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3 4; do
+            if cargo pgrx init --${{ matrix.pg_version }} download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((15 * 2 ** (attempt - 1)))
+              echo "::warning::pgrx init attempt $attempt failed; retrying in ${delay}s"
+              rm -rf ~/.pgrx
+              sleep "$delay"
+            fi
+          done
+          echo "::error::pgrx init failed after 4 attempts"
+          exit 1
+
+      - name: Run pgrx tests
+        run: cargo pgrx test ${{ matrix.pg_version }} --package pg_log_streamer
+
+      # Linted here rather than in quick-checks: the crate needs pgrx bindings,
+      # which need an installed PostgreSQL -- exactly what this job already has.
+      #
+      # One version only. Clippy re-checks pgrx-pg-sys under its own metadata
+      # hash, and that is a bindgen build over the server headers, so running it
+      # on every leg would cost far more than it finds. pg18 is the crate's
+      # default feature, which makes this the same invocation a developer gets
+      # from a bare `cargo clippy --workspace`. Code behind the other pg*
+      # features is still compiled by its own matrix job, just not linted.
+      - name: Clippy (extension crate)
+        if: matrix.pg_version == 'pg18'
+        run: cargo clippy --package pg_log_streamer --all-targets -- -D warnings
+
+      # The only check that the real extension, preloaded into a real server,
+      # reaches the real receiver: every unit and pgrx test above drives one
+      # side against a stand-in for the other, which is how an extension that
+      # could never connect (issue #43) passed them all. One version only, as
+      # with clippy -- a transport failure is not version-specific, and the
+      # other versions still build and test the same connect path.
+      - name: End-to-end integration test
+        if: matrix.pg_version == 'pg18'
+        timeout-minutes: 15
+        run: ./tests/integration.sh pg18
+
+  # ── Optional receiver container ───────────────────────────────────────
+  # Independent of both jobs above: the image builds only pg_log_receiver, so
+  # it needs no pgrx, no PostgreSQL, and no Rust toolchain on the runner --
+  # the compiler lives in the builder stage. The smoke test drives the build
+  # itself, so this job stays a single step.
+  #
+  # This gates the pipeline. It is a correctness check on the container's
+  # behaviour (argument precedence, certificate handling, UDP publication),
+  # not a performance measurement.
+  docker-image:
+    name: receiver container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image and run container smoke test
+        run: ./tests/docker-smoke.sh

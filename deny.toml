@@ -1,0 +1,128 @@
+# cargo-deny configuration for pg_log_streamer.
+#
+# Checked by the `supply-chain` CI job on every push and pull request, and on a
+# weekly schedule. The schedule matters as much as the PR run: an advisory
+# published against a dependency we have not touched will never be caught by a
+# PR trigger, because nothing triggers.
+#
+# This gates the pipeline. quinn + rustls + tokio + pgrx is a substantial
+# dependency surface that attracts routine RUSTSEC advisories, and a security
+# tool that only warns is one everyone learns to scroll past. The escape hatch
+# for something genuinely unfixable is an explicit, dated, commented entry in
+# [advisories].ignore below -- deliberately more effort than reading a warning,
+# and it leaves a record of the decision.
+
+[graph]
+# Only what we actually ship. Without this, cargo-deny walks every target
+# triple's dependencies, so a Windows-only or wasm-only transitive crate could
+# fail the build for a project that never compiles for those targets.
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "x86_64-apple-darwin" },
+    { triple = "aarch64-apple-darwin" },
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+# Report unmaintained advisories only for crates this workspace depends on
+# directly, not for the whole transitive graph.
+#
+# A crate going unmaintained is a real signal but not an exploitable condition,
+# and deep in the graph it is usually unactionable from here -- we cannot make
+# someone else's dependency switch to a maintained alternative. Blocking merges
+# on that would train people to ignore the whole job. For a crate we chose
+# ourselves it is actionable, so those still gate.
+#
+# (This field takes a scope, not a severity: "all" | "workspace" | "transitive"
+# | "none". There is no warn-but-pass setting; anything reported fails.)
+unmaintained = "workspace"
+
+# Advisories we have consciously accepted. Every entry needs the RUSTSEC id, the
+# date, why it does not apply or cannot yet be fixed, and what would let us
+# remove it. Entries without that are removed on sight; an ignore list nobody
+# revisits is indistinguishable from not running the check.
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licences only. This is a PostgreSQL extension, so anything
+# copyleft in the dependency tree is a licensing problem for the people
+# deploying it, not merely a preference. That rules out MPL-2.0 as well as the
+# GPL family: MPL's copyleft is per-file rather than viral, but it is still
+# copyleft, and "permissive only" should mean what it says.
+#
+# The list is a little wider than the current graph needs (Unlicense and Zlib
+# are not presently matched) so that a routine dependency update does not fail
+# on a licence that was always going to be acceptable. It is not open-ended:
+# every entry here is a deliberate decision, and cargo-deny reports unmatched
+# allowances so the list can be pruned when it drifts too far ahead of reality.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "PostgreSQL",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+# Our own crates declare `license-file` rather than an SPDX expression, because
+# LICENSE pairs a PostgreSQL-style permission grant with an MIT-style warranty
+# disclaimer and is verbatim neither (see the comment in the workspace
+# Cargo.toml). cargo-deny scores it at 0.82 against the closest single
+# identifier it knows, below our confidence threshold, so the three workspace
+# members are clarified here rather than being made to misstate their own terms
+# for the benefit of a linter.
+#
+# The `hash` is load-bearing and must not be dropped. A clarify entry with
+# `license-files = []` asserts the expression unconditionally and forever: with
+# that form, replacing LICENSE outright with the GPL still yields
+# "licenses ok", because nothing rechecks the file the clarification is about.
+# The hash makes the clarification lapse the moment LICENSE changes, so the
+# check fails and someone has to look. Update it deliberately, and only
+# alongside a real licence change: `cargo deny check licenses` prints the
+# observed hash when it stops matching.
+[[licenses.clarify]]
+crate = "pg_log_proto"
+expression = "MIT AND PostgreSQL"
+license-files = [{ path = "../LICENSE", hash = 0x9e46f92f }]
+
+[[licenses.clarify]]
+crate = "pg_log_receiver"
+expression = "MIT AND PostgreSQL"
+license-files = [{ path = "../LICENSE", hash = 0x9e46f92f }]
+
+[[licenses.clarify]]
+crate = "pg_log_streamer"
+expression = "MIT AND PostgreSQL"
+license-files = [{ path = "../LICENSE", hash = 0x9e46f92f }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+# Two crypto providers active at once makes rustls's
+# get_default_or_install_from_crate_features() panic at startup, which is why
+# both the extension and the receiver install `ring` explicitly.
+# The explicit install makes that failure impossible rather than merely
+# unlikely, but there is no reason to carry a second provider we never use.
+[[bans.deny]]
+crate = "aws-lc-rs"
+reason = "the project standardises on ring; a second rustls crypto provider in the graph is what the explicit install_default calls exist to defend against"
+
+[[bans.deny]]
+crate = "openssl-sys"
+reason = "TLS is rustls throughout; a native OpenSSL dependency would add a C build requirement and a second TLS stack"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

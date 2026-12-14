@@ -1,0 +1,90 @@
+# Publish the workspace crates to crates.io when a release tag is pushed.
+#
+# Pushing a `vX.Y.Z` tag is the human-gated step; this workflow only turns that
+# tag into uploads. It authenticates with crates.io trusted publishing (OIDC),
+# so no registry token is stored in the repository. Trusted publishing can only
+# be configured on a crate that already exists, so the very first version of
+# each crate is published by hand; every later release goes through here.
+#
+# Setup, once per crate on crates.io (Settings -> Trusted Publishing): owner
+# and repository of this repo, workflow `release.yml`, environment `release`.
+# GitHub creates the `release` environment on the first run; add required
+# reviewers to it there if publishing should need a second approval.
+#
+# Order matters: pg_log_proto must be on the registry before the two crates
+# that depend on it can be published. `cargo publish --workspace` handles that
+# ordering itself.
+#
+# pg_log_streamer is published with --no-verify. Verifying it means compiling
+# pgrx-pg-sys, which needs a pgrx-initialised PostgreSQL toolchain; the CI
+# workflow already builds and tests that crate against PG 14-18 on the commit
+# being tagged, so repeating it here would add minutes and a network-heavy
+# `cargo pgrx init` for no new information. The other two crates are verified.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish to crates.io
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # required for the crates.io OIDC token exchange
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # A tag that disagrees with the manifest would publish a version nobody
+      # asked for, and crates.io versions cannot be replaced, so refuse early.
+      - name: Check the tag matches the workspace version
+        run: |
+          manifest="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "pg_log_proto") | .version')"
+          if [ "v${manifest}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match workspace version ${manifest}"
+            exit 1
+          fi
+
+      # The hand-published first release (and any re-run of a finished one)
+      # reaches this workflow with its version already on crates.io. Skip
+      # rather than fail: there is nothing to publish, and the OIDC exchange
+      # would fail anyway before trusted publishing is configured.
+      # pg_log_streamer is checked because it is published last, so its
+      # presence means the whole release went out.
+      - name: Check whether this version is already published
+        id: published
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -A 'pg_log_streamer release workflow' \
+            "https://crates.io/api/v1/crates/pg_log_streamer/${version}")"
+          case "$status" in
+            200) echo "already=true" >> "$GITHUB_OUTPUT"
+                 echo "::notice::pg_log_streamer ${version} is already on crates.io; nothing to publish" ;;
+            404) echo "already=false" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "::error::crates.io returned HTTP $status"; exit 1 ;;
+          esac
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.published.outputs.already == 'false'
+        id: auth
+
+      - name: Publish pg_log_proto and pg_log_receiver
+        if: steps.published.outputs.already == 'false'
+        run: cargo publish --locked --workspace --exclude pg_log_streamer
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      - name: Publish pg_log_streamer
+        if: steps.published.outputs.already == 'false'
+        run: cargo publish --locked -p pg_log_streamer --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

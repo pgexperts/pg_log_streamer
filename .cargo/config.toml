@@ -1,0 +1,5 @@
+# PostgreSQL extension symbols are provided by the server at runtime,
+# not at link time. On macOS, the linker must be told to allow undefined
+# symbols in the cdylib — they'll be resolved when PG loads the .dylib.
+[target.'cfg(target_os="macos")']
+rustflags = ["-Clink-arg=-Wl,-undefined,dynamic_lookup"]

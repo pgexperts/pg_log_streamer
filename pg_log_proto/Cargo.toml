@@ -1,0 +1,19 @@
+# Shared protocol crate for pg_log_streamer.
+# Defines LogEntry, Severity, and the batch wire format used on QUIC streams.
+# Intentionally has zero PostgreSQL dependencies so it can be used by both
+# the in-database extension and the standalone receiver binary.
+
+[package]
+name = "pg_log_proto"
+description = "Wire format shared by pg_log_streamer and its receiver: LogEntry, Severity, and versioned batch framing."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["encoding", "database"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+rmp-serde = "1"

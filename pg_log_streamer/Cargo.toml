@@ -1,0 +1,53 @@
+# pg_log_streamer extension crate.
+# Builds as a cdylib for PostgreSQL to load. Since pgrx 0.18 the SQL schema is
+# embedded in the cdylib itself, so there is no separate `lib` target or
+# pgrx_embed binary; `cargo test` still builds the crate as a test harness.
+# pgrx is pinned exactly because the installed cargo-pgrx CLI must be the same
+# release (CI installs it from PGRX_VERSION in .github/workflows/ci.yml).
+
+[package]
+name = "pg_log_streamer"
+description = "PostgreSQL extension that streams server log records over QUIC to a remote receiver, without blocking backends."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["database", "network-programming"]
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["pg18"]
+pg14 = ["pgrx/pg14", "pgrx-tests/pg14"]
+pg15 = ["pgrx/pg15", "pgrx-tests/pg15"]
+pg16 = ["pgrx/pg16", "pgrx-tests/pg16"]
+pg17 = ["pgrx/pg17", "pgrx-tests/pg17"]
+pg18 = ["pgrx/pg18", "pgrx-tests/pg18"]
+pg19 = ["pgrx/pg19", "pgrx-tests/pg19"]
+pg_test = []
+
+[dependencies]
+pgrx = "=0.19.3"
+# See the note on this dependency in pg_log_receiver/Cargo.toml: the version is
+# what stops Cargo recording a wildcard requirement.
+pg_log_proto = { path = "../pg_log_proto", version = "1.0.0" }
+rmp-serde = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Platform trust store, used when tls_ca_path is unset. Without this the only
+# root source is the operator's own CA bundle, which is what made "no ca_path"
+# collapse into "verify against nothing" (see build_tls_config).
+rustls-native-certs = "0.8"
+# rt-multi-thread: quinn's drivers need a thread of their own while the drain
+# loop blocks in WaitLatch (see bgworker_main).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "net", "sync"] }
+# pthread_sigmask, to keep signals off the runtime thread.
+libc = "0.2"
+
+[dev-dependencies]
+pgrx-tests = "=0.19.3"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "test-util"] }

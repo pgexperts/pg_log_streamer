@@ -1,0 +1,57 @@
+# Dependency advisory, licence, and provenance checks (cargo-deny).
+#
+# Kept out of ci.yml because it needs a trigger the rest of CI does not: a
+# weekly schedule. An advisory published against a dependency nobody has
+# touched is exactly the case a push/PR trigger cannot catch, because nothing
+# fires. Putting the schedule on ci.yml instead would drag the five-version
+# pgrx matrix -- roughly ten minutes of compute -- along with it every week for
+# no benefit.
+#
+# This gates the pipeline. quinn + rustls + tokio + pgrx is a large surface that
+# attracts routine RUSTSEC advisories, and a security check that only warns is
+# one everyone learns to scroll past. Something genuinely unfixable gets a
+# dated, commented entry in deny.toml's ignore list -- more effort than reading
+# a warning, and it leaves a record of the decision.
+#
+# Note this is a correctness gate, not a performance one: it is deterministic
+# given the lockfile and the advisory database, so unlike a benchmark it cannot
+# fail from runner noise.
+
+name: Supply chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Monday morning, off the hour: scheduled workflows queue behind everyone
+    # else's on the hour.
+    - cron: "17 6 * * 1"
+  # Lets a maintainer re-run the check after an advisory is published without
+  # pushing an empty commit.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo-deny (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Report every category of problem in one run. Without this, a licence
+      # failure masks any advisory behind it and the next push finds a second
+      # problem the first run could have shown.
+      fail-fast: false
+      matrix:
+        checks:
+          - advisories
+          - bans licenses sources
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # Every severity decision lives in deny.toml, so no --deny/--allow
+          # overrides are passed here. One place decides what blocks a merge,
+          # and it is the file under review.
+          command: check ${{ matrix.checks }}

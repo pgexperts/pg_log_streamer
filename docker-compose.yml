@@ -1,0 +1,92 @@
+# Optional compose stack for pg_log_streamer's sample receiver.
+#
+# Nothing in the build, install, or test path depends on this file — it exists
+# so you can start a log sink with `docker compose up` and point a PostgreSQL
+# instance at it.
+#
+#     docker compose up --build          # start it, streaming logs to stdout
+#     docker compose logs -f receiver    # follow decoded log entries
+#     docker compose down -v             # stop and discard certs/logs
+#
+# Then, in postgresql.conf on the sending instance:
+#     pg_log_streamer.server_addr = '127.0.0.1:4433'
+#
+# That value must be an IP literal and port. The extension parses it with
+# SocketAddr::from_str (see try_connect in pg_log_streamer/src/bgworker.rs),
+# which does no DNS resolution at all — a hostname such as
+# `host.docker.internal` or `localhost` fails to parse, and the background
+# worker then retries forever without ever connecting and without an obvious
+# error. If PostgreSQL runs on a different machine, use this host's IP.
+#
+# Only the receiver is containerized. Running PostgreSQL with the extension
+# preloaded would need a pgrx build stage and a version-matched PG image.
+
+services:
+  receiver:
+    build:
+      # Context is the repository root because the Dockerfile copies the whole
+      # Cargo workspace — see the comment on COPY in docker/Dockerfile.
+      context: .
+      dockerfile: docker/Dockerfile
+    image: pg_log_streamer/pg_log_receiver:dev
+    container_name: pg_log_receiver
+
+    # QUIC is UDP. The "/udp" suffix is not optional: without it Docker
+    # publishes TCP, the receiver binds happily, logs "listening on
+    # 0.0.0.0:4433", and then silently never receives a single packet. There
+    # is no error on either side to tell you what went wrong.
+    #
+    # Bound to loopback because this development configuration accepts any
+    # client behind a self-signed certificate: no RECEIVER_CLIENT_CA is set,
+    # so the receiver never requests a client certificate. Drop the 127.0.0.1
+    # prefix only once you have scoped access some other way -- with
+    # RECEIVER_CLIENT_CA below, or by network policy.
+    ports:
+      - "127.0.0.1:4433:4433/udp"
+
+    # Without an init process the receiver runs as PID 1 with no SIGTERM
+    # handler, and the kernel discards default-disposition signals sent to a
+    # namespace init — so `docker compose down` waits out the full 10s grace
+    # period before SIGKILL. This takes teardown to ~1s.
+    init: true
+
+    environment:
+      # text is easier to read in `docker compose logs`; switch to json when
+      # piping into a log processor.
+      RECEIVER_FORMAT: text
+      RECEIVER_OUTPUT: stdout
+
+      # Names and addresses the generated development certificate is valid
+      # for. The IP entries are the ones that matter: because server_addr is
+      # always an IP literal (see above), the extension's SNI is an IP and
+      # rustls matches against an IP SAN. Add the address PostgreSQL dials if
+      # you enable verification with pg_log_streamer.tls_ca_path.
+      RECEIVER_CERT_HOSTS: localhost,receiver,127.0.0.1
+
+      # For file output instead, change RECEIVER_OUTPUT above to `file` and
+      # uncomment this; the file lands in the receiver-logs volume. It must be
+      # an absolute path under a directory writable by uid 10001.
+      # RECEIVER_OUTPUT_PATH: /var/log/pg_log_streamer/receiver.log
+
+      # Mutual TLS: require every sender to present a certificate signed by
+      # this CA. Mount your own bundle to that path (the container cannot
+      # generate one -- a CA it invented would attest to nothing), and set
+      # pg_log_streamer.tls_cert_path / tls_key_path on the sending instance.
+      # RECEIVER_CLIENT_CA: /certs/client-ca.pem
+
+    volumes:
+      # Named rather than anonymous so the generated certificate survives a
+      # restart — otherwise every `up` mints a new one, and any client
+      # pinning the CA breaks.
+      - receiver-certs:/certs
+      - receiver-logs:/var/log/pg_log_streamer
+
+    # Note this also restarts on configuration errors that the entrypoint
+    # exits on (a half-mounted certificate pair, an unwritable /certs), which
+    # under `up -d` looks like a flapping container rather than one clear
+    # message. `docker compose logs receiver` shows the actual error.
+    restart: unless-stopped
+
+volumes:
+  receiver-certs:
+  receiver-logs:
